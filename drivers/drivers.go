@@ -70,6 +70,8 @@ type Driver struct {
 	Version func(context.Context, DB) (string, error)
 	// User will be used by User if defined.
 	User func(context.Context, DB) (string, error)
+	// CurrentDatabase will be used by CurrentDatabase if defined.
+	CurrentDatabase func(context.Context, DB) (string, error)
 	// ChangePassword will be used by ChangePassword if defined.
 	ChangePassword func(DB, string, string, string) error
 	// IsPasswordErr will be used by IsPasswordErr if defined.
@@ -244,6 +246,15 @@ func User(ctx context.Context, u *dburl.URL, db DB) (string, error) {
 	var user string
 	_ = db.QueryRowContext(ctx, `SELECT current_user`).Scan(&user)
 	return user, nil
+}
+
+// CurrentDatabase returns the current database for a driver.
+func CurrentDatabase(ctx context.Context, u *dburl.URL, db DB) (string, error) {
+	if d, ok := drivers[u.Driver]; ok && d.CurrentDatabase != nil {
+		database, err := d.CurrentDatabase(ctx, db)
+		return database, WrapErr(u.Driver, err)
+	}
+	return "", nil
 }
 
 // Process processes the sql query for a driver.

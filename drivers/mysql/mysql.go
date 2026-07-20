@@ -9,6 +9,8 @@
 package mysql
 
 import (
+	"context"
+	"database/sql"
 	"io"
 	"strconv"
 
@@ -40,6 +42,14 @@ func init() {
 				return e.Number == 1045
 			}
 			return false
+		},
+		CurrentDatabase: func(ctx context.Context, db drivers.DB) (string, error) {
+			var database sql.NullString
+			err := db.QueryRowContext(ctx, `SELECT DATABASE()`).Scan(&database)
+			if err != nil || !database.Valid {
+				return "", err
+			}
+			return database.String, nil
 		},
 		NewMetadataReader: mymeta.NewReader,
 		NewMetadataWriter: func(db drivers.DB, w io.Writer, opts ...metadata.ReaderOption) metadata.Writer {

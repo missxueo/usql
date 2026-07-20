@@ -10,9 +10,15 @@ import (
 	infos "github.com/xo/usql/drivers/metadata/informationschema"
 )
 
+type metaReader struct {
+	metadata.LoggingReader
+}
+
+var _ metadata.CatalogReader = &metaReader{}
+
 var (
 	// NewReader for MySQL databases
-	NewReader = infos.New(
+	newInformationSchemaReader = infos.New(
 		infos.WithPlaceholder(func(int) string { return "?" }),
 		infos.WithSequences(false),
 		infos.WithCheckConstraints(false),
@@ -29,6 +35,14 @@ var (
 		infos.WithCurrentSchema("COALESCE(DATABASE(), '%')"),
 		infos.WithUsagePrivileges(false),
 	)
+	NewReader = func(db drivers.DB, opts ...metadata.ReaderOption) metadata.Reader {
+		return metadata.NewPluginReader(
+			newInformationSchemaReader(db, opts...),
+			&metaReader{
+				LoggingReader: metadata.NewLoggingReader(db, opts...),
+			},
+		)
+	}
 	// NewCompleter for MySQL databases
 	NewCompleter = func(db drivers.DB, opts ...completer.Option) readline.AutoCompleter {
 		readerOpts := []metadata.ReaderOption{
@@ -46,6 +60,27 @@ var (
 		return completer.NewDefaultCompleter(opts...)
 	}
 )
+
+func (r metaReader) Catalogs(metadata.Filter) (*metadata.CatalogSet, error) {
+	rows, closeRows, err := r.Query(`SHOW DATABASES`)
+	if err != nil {
+		return nil, err
+	}
+	defer closeRows()
+
+	results := []metadata.Catalog{}
+	for rows.Next() {
+		rec := metadata.Catalog{}
+		if err = rows.Scan(&rec.Catalog); err != nil {
+			return nil, err
+		}
+		results = append(results, rec)
+	}
+	if rows.Err() != nil {
+		return nil, rows.Err()
+	}
+	return metadata.NewCatalogSet(results), nil
+}
 
 func complete(reader metadata.Reader) completer.CompleteFunc {
 	return func(previousWords []string, text []rune) [][]rune {

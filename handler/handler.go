@@ -86,6 +86,8 @@ type Handler struct {
 	batchEnd string
 	// bind are bound values for that will be used for statement execution.
 	bind []interface{}
+	// connName is the active named connection, if opened using one.
+	connName string
 	// u is the active connection information.
 	u *dburl.URL
 	// db is the active database connection.
@@ -464,9 +466,24 @@ func (h *Handler) Execute(ctx context.Context, w io.Writer, opt metacmd.Option, 
 		}
 		return err
 	}
+	if prefix == "USE" {
+		if err = h.syncCurrentDatabase(ctx); err != nil {
+			return err
+		}
+	}
 	if forceTrans {
 		return h.Commit()
 	}
+	return nil
+}
+
+func (h *Handler) syncCurrentDatabase(ctx context.Context) error {
+	database, err := drivers.CurrentDatabase(ctx, h.u, h.DB())
+	if err != nil || database == "" {
+		return err
+	}
+	h.u.Path = "/" + database
+	h.u.Opaque = ""
 	return nil
 }
 
@@ -564,6 +581,11 @@ func (h *Handler) unbind() []interface{} {
 //
 // To insert a percent sign into your prompt, write %%. The default prompts are
 // '%/%R%x%# ' for prompts 1 and 2, and '>> ' for prompt 3.
+//
+// usql also supports:
+//
+//	%C - The named connection used to open the current database connection.
+//	Empty when opened directly from a URL or driver/DSN.
 func (h *Handler) Prompt(prompt string) string {
 	r, connected := []rune(prompt), h.db != nil
 	end := len(r)
@@ -594,6 +616,10 @@ func (h *Handler) Prompt(prompt string) string {
 				buf = append(buf, h.u.Short()...)
 			} else {
 				buf = append(buf, text.NotConnected...)
+			}
+		case 'C': // named connection
+			if connected {
+				buf = append(buf, h.connName...)
 			}
 		case 'M': // full host name with domain
 			if connected {
@@ -770,8 +796,10 @@ func (h *Handler) Open(ctx context.Context, params ...string) error {
 	if h.tx != nil {
 		return text.ErrPreviousTransactionExists
 	}
+	connName := ""
 	if len(params) == 1 {
 		if v, ok := env.Vars().GetConn(params[0]); ok {
+			connName = params[0]
 			params = v
 		}
 	}
@@ -806,6 +834,7 @@ func (h *Handler) Open(ctx context.Context, params ...string) error {
 			if h.l.Interactive() {
 				h.l.Completer(drivers.NewCompleter(ctx, h.u, h.db, readerOpts(), completer.WithConnStrings(h.connStrings())))
 			}
+			h.connName = connName
 			return h.Version(ctx)
 		}
 	}
@@ -824,7 +853,11 @@ func (h *Handler) Open(ctx context.Context, params ...string) error {
 		return err
 	}
 	// reconnect
-	return h.Open(ctx, dsn)
+	if err = h.Open(ctx, dsn); err != nil {
+		return err
+	}
+	h.connName = connName
+	return nil
 }
 
 func (h *Handler) connStrings() []string {
@@ -918,7 +951,7 @@ func (h *Handler) Close() error {
 	if h.db != nil {
 		err := h.db.Close()
 		drv := h.u.Driver
-		h.db, h.u = nil, nil
+		h.db, h.u, h.connName = nil, nil, ""
 		return drivers.WrapErr(drv, err)
 	}
 	return nil
